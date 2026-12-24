@@ -1,0 +1,14 @@
+# devilhunter-fivem.xyz apex — 2026-11-10 17:09 +07
+# Next.js, NO Cloudflare, direct IP 89.38.101.12
+HTTP/1.1 200 Connection Established
+
+HTTP/1.1 200 OK
+Alt-Svc: h3=":443"; ma=2592000
+Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate
+Content-Type: text/html; charset=utf-8
+Date: Tue, 10 Nov 2026 10:09:25 GMT
+Link: </_next/static/chunks/0_qkj4_nalk~~.css>; rel=preload; as="style"
+Vary: rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch, Accept-Encoding
+X-Powered-By: Next.js
+Transfer-Encoding: chunked
+

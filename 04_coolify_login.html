@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html data-theme="dark" lang="en">
+<script data-navigate-once>
+    // Immediate theme application - runs before any rendering
+    (function () {
+        // The OS color picker only speaks hex. Convert it once so the whole theme
+        // cascade is authored in OKLCH (sRGB -> linear -> OKLab -> OKLCH).
+        const srgbToLinear = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        // localStorage can hold values from older versions or manual edits, so accept
+        // only #rgb / #rrggbb and fall back to the default color for anything else.
+        window.normalizeThemeColor = (color) => {
+            const hex = String(color ?? '').trim().replace(/^#/, '').toLowerCase();
+            if (/^[a-f\d]{6}$/.test(hex)) return `#${hex}`;
+            if (/^[a-f\d]{3}$/.test(hex)) return `#${hex.replace(/./g, '$&$&')}`;
+            return '#6b16ed';
+        };
+        const hexToOklab = (hex) => {
+            const [r, g, b] = window.normalizeThemeColor(hex).match(/[a-f\d]{2}/gi).map((channel) => srgbToLinear(parseInt(channel, 16) / 255));
+            const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+            const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+            const s = Math.cbrt(0.[phone] * r + 0.2817188376 * g + 0.6299787005 * b);
+            return [
+                0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+            ];
+        };
+        // OKLab -> sRGB hex. Out-of-gamut channels are clipped.
+        const oklabToHex = (okL, okA, okB) => {
+            const l = (okL + 0.3963377774 * okA + 0.2158037573 * okB) ** 3;
+            const m = (okL - 0.1055613458 * okA - 0.[phone] * okB) ** 3;
+            const s = (okL - 0.[phone] * okA - 1.2914855480 * okB) ** 3;
+            return `#${[
+                4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+            ].map((c) => {
+                const linear = Math.min(1, Math.max(0, c));
+                const encoded = linear <= 0.0031308 ? 12.92 * linear : 1.055 * linear ** (1 / 2.4) - 0.055;
+                return Math.round(encoded * 255).toString(16).padStart(2, '0');
+            }).join('')}`;
+        };
+        window.hexToOklch = (hex) => {
+            const [okL, okA, okB] = hexToOklab(hex);
+            const chroma = Math.sqrt(okA * okA + okB * okB);
+            let hue = Math.atan2(okB, okA) * 180 / Math.PI;
+            if (hue < 0) hue += 360;
+            return `oklch(${(okL * 100).toFixed(2)}% ${chroma.toFixed(4)} ${hue.toFixed(2)})`;
+        };
+        // Custom theme: four colors. Its share code is "#sidebar,#selected,#accent,#background".
+        // Every text color is derived from the color under it, so text stays readable.
+        const strictHex = (color) => {
+            const hex = String(color ?? '').trim().replace(/^#/, '').toLowerCase();
+            if (/^[a-f\d]{6}$/.test(hex)) return `#${hex}`;
+            if (/^[a-f\d]{3}$/.test(hex)) return `#${hex.replace(/./g, '$&$&')}`;
+            return null;
+        };
+        const relativeLuminance = (hex) => hex.match(/[a-f\d]{2}/gi)
+            .map((channel) => srgbToLinear(parseInt(channel, 16) / 255))
+            .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+        const mixHex = (from, to, amount) => `#${[1, 3, 5].map((offset) => {
+            const start = parseInt(from.slice(offset, offset + 2), 16);
+            const end = parseInt(to.slice(offset, offset + 2), 16);
+            return Math.round(start + (end - start) * amount).toString(16).padStart(2, '0');
+        }).join('')}`;
+        // The color of accent fills: the accent with 15% white, like --theme-bright-color in app.css.
+        window.themeAccentFill = (color) => mixHex(window.normalizeThemeColor(color), '#ffffff', 0.15);
+        // Black or white, whichever has more contrast on the accent fill (WCAG ratios).
+        window.themeAccentForeground = (color) => {
+            const luminance = relativeLuminance(window.themeAccentFill(color));
+            return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? 'oklch(100% 0 0)' : 'oklch(0% 0 0)';
+        };
+        // True when light text has more contrast on this color than dark text (WCAG ratios).
+        window.isDarkColor = (hex) => {
+            const luminance = relativeLuminance(window.normalizeThemeColor(hex));
+            return 1.05 / (luminance + 0.05) >= (luminance + 0.05) / (relativeLuminance('#18181b') + 0.05);
+        };
+        window.readableTextOn = (hex) => window.isDarkColor(hex) ? '#f4f4f5' : '#18181b';
+        const contrast = (first, second) => {
+            const [dark, light] = [relativeLuminance(first), relativeLuminance(second)].sort((a, b) => a - b);
+            return (light + 0.05) / (dark + 0.05);
+        };
+        // Accent text and icons on a surface: the accent, moved toward white on a dark
+        // surface or toward black on a light one until it reaches 4.5:1 (WCAG AA). It is
+        // checked on the surface with 12% of its text color, the strongest tint that the
+        // surface ladder in app.css puts under text (fills, selected rows).
+        window.themeAccentTextOn = (accent, surface) => {
+            const [okL, okA, okB] = hexToOklab(accent);
+            const chromaScale = Math.min(1, 0.16 / (Math.hypot(okA, okB) || 1));
+            const target = window.isDarkColor(surface) ? 1 : 0;
+            const tintedSurface = mixHex(window.normalizeThemeColor(surface), window.readableTextOn(surface), 0.12);
+            let color;
+            for (let step = 0; step <= 50; step++) {
+                const fade = chromaScale * (1 - step / 50);
+                color = oklabToHex(okL + (target - okL) * step / 50, okA * fade, okB * fade);
+                if (contrast(color, tintedSurface) >= 4.5) break;
+            }
+            return color;
+        };
+        window.customThemeKeys = ['sidebar', 'selected', 'accent', 'background'];
+        window.serializeCustomTheme = (theme) => window.customThemeKeys.map((key) => theme[key]).join(',');
+        // A theme from a share code, or null when the text is not four hex colors.
+        window.parseCustomTheme = (code) => {
+            const colors = String(code ?? '').split(/[\s,]+/).filter(Boolean).map(strictHex);
+            if (colors.length !== 4 || colors.includes(null)) return null;
+            return Object.fromEntries(window.customThemeKeys.map((key, index) => [key, colors[index]]));
+        };
+        // The saved theme. Older versions saved one color and a light/dark mode; build the four colors from them.
+        window.storedCustomTheme = () => {
+            const saved = window.parseCustomTheme(localStorage.customTheme);
+            if (saved) return saved;
+            const accent = window.normalizeThemeColor(localStorage.themeColor);
+            return localStorage.customMode === 'light'
+                ? { sidebar: mixHex('#f4f4f5', accent, 0.06), selected: mixHex('#ffffff', accent, 0.16), accent, background: mixHex('#fafafa', accent, 0.03) }
+                : { sidebar: mixHex('#0c0c0e', accent, 0.1), selected: mixHex('#1c1c1f', accent, 0.3), accent, background: mixHex('#0f0f11', accent, 0.12) };
+        };
+        window.customThemePresets = [
+            // The built-in Dark theme, not a custom theme. Its colors start the fields when the user edits it. The sidebar is
+            // the color that the Dark sidebar shows: #120e1a with its 9% purple wash.
+            { name: 'Coolify', theme: null, swatch: { sidebar: '#1a0f2d', selected: '#1c1c1c', accent: '#6b16ed', background: '#0a0a0a' } },
+            { name: 'Midnight', theme: { sidebar: '#0f172a', selected: '#2e4a7d', accent: '#f2458f', background: '#1a2338' } },
+            { name: 'Forest', theme: { sidebar: '#12342b', selected: '#2c6e57', accent: '#f4b860', background: '#1b2a25' } },
+            { name: 'Ember', theme: { sidebar: '#3b1410', selected: '#8f2d1f', accent: '#ffb86b', background: '#241816' } },
+            { name: 'Slate', theme: { sidebar: '#2b3038', selected: '#4a5361', accent: '#6cc4f5', background: '#353b45' } },
+            { name: 'Nord', theme: { sidebar: '#2e3440', selected: '#4c566a', accent: '#88c0d0', background: '#3b4252' } },
+            { name: 'Dracula', theme: { sidebar: '#21222c', selected: '#44475a', accent: '#bd93f9', background: '#282a36' } },
+            { name: 'GitHub Dark', theme: { sidebar: '#010409', selected: '#21262d', accent: '#2f81f7', background: '#0d1117' } },
+            { name: 'Aubergine', theme: { sidebar: '#3f0e40', selected: '#1164a3', accent: '#1164a3', background: '#ffffff' } },
+            { name: 'GitHub Light', theme: { sidebar: '#f6f8fa', selected: '#dde4ec', accent: '#0969da', background: '#ffffff' } },
+            { name: 'Paper', theme: { sidebar: '#ebe6da', selected: '#d9d1bf', accent: '#c2410c', background: '#f7f4ec' } },
+            { name: 'Blossom', theme: { sidebar: '#fde8f1', selected: '#f9c4dc', accent: '#d61f69', background: '#fff7fa' } },
+        ];
+        // Sets the variables that app.css derives the custom theme from. The sidebar gets its own
+        // light/dark scheme (data-sidebar-scheme) when it differs from the page.
+        window.applyCustomTheme = (theme) => {
+            const root = document.documentElement;
+            const isDark = window.isDarkColor(theme.background);
+            const sidebarIsDark = window.isDarkColor(theme.sidebar);
+            Object.entries({
+                '--theme-bg': theme.background,
+                '--theme-text': window.readableTextOn(theme.background),
+                '--theme-light': isDark ? '0' : '1',
+                '--theme-sidebar': theme.sidebar,
+                '--theme-sidebar-text': window.readableTextOn(theme.sidebar),
+                '--theme-sidebar-light': sidebarIsDark ? '0' : '1',
+                '--theme-selected': theme.selected,
+                '--theme-selected-text': window.readableTextOn(theme.selected),
+                '--theme-base-color': window.hexToOklch(theme.accent),
+                '--theme-accent-foreground': window.themeAccentForeground(theme.accent),
+                '--theme-accent-text': window.themeAccentTextOn(theme.accent, theme.background),
+                '--theme-sidebar-accent-text': window.themeAccentTextOn(theme.accent, theme.sidebar),
+            }).forEach(([name, value]) => root.style.setProperty(name, value));
+            root.dataset.theme = 'custom';
+            root.classList.toggle('dark', isDark);
+            if (sidebarIsDark === isDark) {
+                delete root.dataset.sidebarScheme;
+            } else {
+                root.dataset.sidebarScheme = sidebarIsDark ? 'dark' : 'light';
+            }
+            document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme.background);
+        };
+        window.storedUiScale = () => ['80', '90', '100'].includes(localStorage.uiScale) ? localStorage.uiScale : '100';
+        window.applyStoredTheme = () => {
+            const root = document.documentElement;
+            const theme = localStorage.theme === 'purple' ? 'custom' : (localStorage.theme || 'dark');
+            root.dataset.navStyle = localStorage.navStyle === 'floating' ? 'floating' : 'default';
+            root.dataset.navItems = localStorage.navItems === 'flat' ? 'flat' : '3d';
+            root.dataset.uiScale = window.storedUiScale();
+            localStorage.theme = theme;
+            if (localStorage.themeColor) localStorage.themeColor = window.normalizeThemeColor(localStorage.themeColor);
+            if (theme === 'custom') {
+                window.applyCustomTheme(window.storedCustomTheme());
+                return;
+            }
+
+            const isDark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+            root.classList.toggle('dark', isDark);
+            root.dataset.theme = isDark ? 'dark' : 'light';
+            delete root.dataset.sidebarScheme;
+            root.style.setProperty('--theme-base-color', window.hexToOklch(localStorage.themeColor));
+            root.style.setProperty('--theme-accent-foreground', window.themeAccentForeground(localStorage.themeColor));
+            document.querySelector('meta[name=theme-color]')?.setAttribute('content', isDark ? '#101010' : '#ffffff');
+        };
+        // Time lines for chart tooltips. By default only the browser time zone is shown;
+        // the "Chart times" option on the Appearance page adds the UTC time.
+        window.chartTooltipTime = (timestamp, { seconds = true } = {}) => {
+            const format = (timeZone) => new Date(timestamp).toLocaleString(undefined, {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                ...(seconds ? { second: '2-digit' } : {}),
+                hourCycle: 'h23',
+                ...(timeZone ? { timeZone, timeZoneName: 'short' } : {}),
+            });
+            if (localStorage.getItem('chartTimes') !== 'utc') {
+                return `<div class="apexcharts-tooltip-custom-title">${format()}</div>`;
+            }
+            const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            return `<div class="apexcharts-tooltip-custom-title">Your time: ${format(localTimeZone)}</div>
+                <div class="apexcharts-tooltip-custom-title">UTC: ${format('UTC')}</div>`;
+        };
+        // Shows the tooltip at the same time on every chart of a group while one of them is hovered.
+        // ApexCharts' own chart.group needs equal widths and equal x ranges, so it does not
+        // fit side-by-side cards. Instead, replay the hover as a mouse event at the matching x.
+        // Charts can join a group from separate scripts; charts removed from the page drop out.
+        window.chartSyncGroups ??= {};
+        window.syncChartTooltips = (group, charts) => {
+            const grid = chart => chart.el.querySelector('.apexcharts-grid')?.getBoundingClientRect();
+            const hoverArea = chart => chart.el.querySelector('.apexcharts-svg');
+            const hide = chart => hoverArea(chart)?.dispatchEvent(new MouseEvent('mouseout', { clientX: 0, clientY: -1 }));
+            const peers = source => window.chartSyncGroups[group].filter(chart => chart !== source && chart.el.isConnected);
+
+            window.chartSyncGroups[group] = [
+                ...(window.chartSyncGroups[group] ?? []).filter(chart => chart.el.isConnected),
+                ...charts,
+            ];
+
+            charts.forEach(source => {
+                source.el.addEventListener('mousemove', event => {
+                    // Replayed events are untrusted; skip them so charts do not echo each other.
+                    const rect = grid(source);
+                    const { minX, maxX } = source.w.globals;
+                    if (!event.isTrusted || !rect?.width || !(maxX > minX)) {
+                        return;
+                    }
+                    // ApexCharts hides the source tooltip outside the plot grid; hide the peers too.
+                    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+                        peers(source).forEach(hide);
+                        return;
+                    }
+                    const timestamp = minX + (event.clientX - rect.left) / rect.width * (maxX - minX);
+
+                    peers(source).forEach(chart => {
+                        const target = grid(chart);
+                        const { minX: min, maxX: max } = chart.w.globals;
+                        if (!target?.width || !(max > min) || timestamp < min || timestamp > max) {
+                            hide(chart);
+                            return;
+                        }
+                        hoverArea(chart)?.dispatchEvent(new MouseEvent('mousemove', {
+                            clientX: target.left + (timestamp - min) / (max - min) * target.width,
+                            clientY: target.top + target.height / 2,
+                        }));
+                    });
+                });
+                source.el.addEventListener('mouseleave', () => peers(source).forEach(hide));
+            });
+        };
+        // Alpine state for the theme controls on the Appearance page (x-data="themeControls()").
+        window.themeControls = () => ({
+            theme: localStorage.getItem('theme') === 'purple' ? 'custom' : (localStorage.getItem('theme') || 'dark'),
+            customTheme: window.storedCustomTheme(),
+            pageWidth: localStorage.getItem('pageWidth') || 'centered',
+            navStyle: localStorage.getItem('navStyle') === 'floating' ? 'floating' : 'default',
+            navItems: localStorage.getItem('navItems') === 'flat' ? 'flat' : '3d',
+            chartTimes: localStorage.getItem('chartTimes') === 'utc' ? 'utc' : 'local',
+            uiScale: window.storedUiScale(),
+            presets: window.customThemePresets,
+            // The custom theme dialog edits a draft; Save applies it. A null draft is the built-in Dark theme.
+            dialogOpen: false,
+            draft: null,
+            get draftColors() {
+                return this.draft ?? window.customThemePresets[0].swatch;
+            },
+            shareCode: '',
+            shareCodeInvalid: false,
+            shareCodeCopied: false,
+            setTheme(type) {
+                this.theme = type;
+                localStorage.setItem('theme', type);
+                window.applyStoredTheme();
+            },
+            openCustomDialog() {
+                this.setDraft(this.theme === 'custom' ? { ...this.customTheme } : null);
+                this.dialogOpen = true;
+            },
+            setDraft(theme) {
+                this.draft = theme;
+                this.shareCode = window.serializeCustomTheme(this.draftColors);
+                this.shareCodeInvalid = false;
+            },
+            setDraftColor(key, value) {
+                const theme = window.parseCustomTheme(window.serializeCustomTheme({ ...this.draftColors, [key]: value }));
+                if (theme) {
+                    this.setDraft(theme);
+                }
+            },
+            readShareCode(code) {
+                const theme = window.parseCustomTheme(code);
+                if (theme) {
+                    this.setDraft(theme);
+                    return;
+                }
+                this.shareCodeInvalid = code.trim() !== '';
+            },
+            async copyShareCode() {
+                try {
+                    await navigator.clipboard.writeText(this.shareCode);
+                    this.shareCodeCopied = true;
+                    setTimeout(() => this.shareCodeCopied = false, 1500);
+                } catch {
+                    this.$refs.shareCode?.select();
+                }
+            },
+            isDraftPreset(preset) {
+                return preset.theme === null || this.draft === null
+                    ? preset.theme === this.draft
+                    : window.serializeCustomTheme(preset.theme) === window.serializeCustomTheme(this.draft);
+            },
+            textOn(color) {
+                return window.readableTextOn(color);
+            },
+            accentFill(color) {
+                return window.themeAccentFill(color);
+            },
+            accentTextOn(color) {
+                return window.themeAccentForeground(color);
+            },
+            saveCustomTheme() {
+                this.dialogOpen = false;
+                if (this.draft === null) {
+                    localStorage.removeItem('customTheme');
+                    this.setTheme('dark');
+                    return;
+                }
+                this.customTheme = { ...this.draft };
+                localStorage.setItem('customTheme', window.serializeCustomTheme(this.customTheme));
+                localStorage.setItem('themeColor', this.customTheme.accent);
+                this.setTheme('custom');
+            },
+            setWidth(width) {
+                this.pageWidth = width;
+                localStorage.setItem('pageWidth', width);
+                window.dispatchEvent(new CustomEvent('page-width-changed', { detail: width }));
+            },
+            setNavStyle(style) {
+                this.navStyle = style;
+                localStorage.setItem('navStyle', style);
+                document.documentElement.dataset.navStyle = style;
+            },
+            setNavItems(style) {
+                this.navItems = style;
+                localStorage.setItem('navItems', style);
+                document.documentElement.dataset.navItems = style;
+            },
+            setUiScale(scale) {
+                this.uiScale = scale;
+                localStorage.setItem('uiScale', scale);
+                document.documentElement.dataset.uiScale = scale;
+            },
+            setChartTimes(value) {
+                this.chartTimes = value;
+                localStorage.setItem('chartTimes', value);
+            },
+        });
+
+        // wire:navigate copies the server <html> attributes over the live ones, which removes
+        // the theme class and colors. Apply them again in the same task as the swap, before
+        // the browser can paint the new page (livewire:navigated can run after a paint).
+        document.addEventListener('livewire:navigating', (event) => event.detail.onSwap(window.applyStoredTheme));
+        window.applyStoredTheme();
+    })();
+</script>
+
+<head>
+    <meta charset="utf-8">
+    <style>
+        /* The page background in the saved theme before app.css loads, so a full page load does not
+           paint the browser default (white with a light OS theme). :where() keeps app.css in charge after it loads. */
+        :where(html) { background-color: oklch(98.5% 0 0); }
+        :where(html.dark) { background-color: oklch(14.48% 0 0); }
+        :where(html[data-theme="custom"]) { background-color: var(--theme-bg); }
+    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#101010" id="theme-color-meta" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="Description" content="Coolify: An open-source & self-hostable Heroku / Netlify / Vercel alternative" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@coolifyio" />
+    <meta name="twitter:title" content="Coolify" />
+    <meta name="twitter:description" content="An open-source & self-hostable Heroku / Netlify / Vercel alternative." />
+    <meta name="twitter:image" content="https://cdn.coollabs.io/og-images/coolify.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://coolify.io" />
+    <meta property="og:title" content="Coolify" />
+    <meta property="og:description" content="An open-source & self-hostable Heroku / Netlify / Vercel alternative." />
+    <meta property="og:site_name" content="Coolify" />
+    <meta property="og:image" content="https://cdn.coollabs.io/og-images/coolify.png" />
+            <title>Coolify</title>
+            <link rel="icon" href="http://89.38.101.12:8000/favicon.ico" sizes="32x32" />
+        <link rel="icon" href="http://89.38.101.12:8000/coolify-logo.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="http://89.38.101.12:8000/apple-touch-icon.png" />
+    <link rel="manifest" href="http://89.38.101.12:8000/site.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="Coolify" />
+    <meta name="csrf-token" content="cX6ZTV46ajXusxTYcTsBqPQx2Dc1VZyXbEYjUs7H">
+    <link rel="preload" as="style" href="http://89.38.101.12:8000/build/assets/app-BrP-ENHg.css" /><link rel="preload" as="style" href="http://89.38.101.12:8000/build/assets/app-C_IyJyHj.css" /><link rel="modulepreload" as="script" href="http://89.38.101.12:8000/build/assets/app-D1QDE22r.js" /><link rel="stylesheet" href="http://89.38.101.12:8000/build/assets/app-BrP-ENHg.css" data-navigate-track="reload" /><link rel="stylesheet" href="http://89.38.101.12:8000/build/assets/app-C_IyJyHj.css" data-navigate-track="reload" /><script type="module" src="http://89.38.101.12:8000/build/assets/app-D1QDE22r.js" data-navigate-track="reload"></script>    <script>
+        // Update theme-color meta tag (non-critical, can run async)
+        const isDark = document.documentElement.classList.contains('dark');
+        document.getElementById('theme-color-meta')?.setAttribute('content', document.documentElement.dataset.theme === 'custom'
+            ? window.storedCustomTheme().background
+            : (isDark ? '#101010' : '#ffffff'));
+    </script>
+    <style>
+        [x-cloak] {
+            display: none !important;
+        }
+    </style>
+        </head>
+    
+    <!-- Livewire Styles --><style >[wire\:loading][wire\:loading], [wire\:loading\.delay][wire\:loading\.delay], [wire\:loading\.inline-block][wire\:loading\.inline-block], [wire\:loading\.inline][wire\:loading\.inline], [wire\:loading\.block][wire\:loading\.block], [wire\:loading\.flex][wire\:loading\.flex], [wire\:loading\.table][wire\:loading\.table], [wire\:loading\.grid][wire\:loading\.grid], [wire\:loading\.inline-flex][wire\:loading\.inline-flex] {display: none;}[wire\:loading\.delay\.none][wire\:loading\.delay\.none], [wire\:loading\.delay\.shortest][wire\:loading\.delay\.shortest], [wire\:loading\.delay\.shorter][wire\:loading\.delay\.shorter], [wire\:loading\.delay\.short][wire\:loading\.delay\.short], [wire\:loading\.delay\.default][wire\:loading\.delay\.default], [wire\:loading\.delay\.long][wire\:loading\.delay\.long], [wire\:loading\.delay\.longer][wire\:loading\.delay\.longer], [wire\:loading\.delay\.longest][wire\:loading\.delay\.longest] {display: none;}[wire\:offline][wire\:offline] {display: none;}[wire\:dirty]:not(textarea):not(input):not(select) {display: none;}:root {--livewire-progress-bar-color: #6b16ed;}[x-cloak="x-cloak"],[x-cloak=""] {display: none !important;}[wire\:cloak="wire:cloak"],[wire\:cloak=""] {display: none !important;}dialog#livewire-error::backdrop {background-color: rgba(0, 0, 0, .6);}</style>
+    <script src="/livewire/livewire.min.js?id=dfa5f5ee"   data-csrf="cX6ZTV46ajXusxTYcTsBqPQx2Dc1VZyXbEYjUs7H" data-update-uri="/livewire/update" data-navigate-once="true"></script>
+    <main class="h-full bg-neutral-50 dark:bg-base">
+        <section class="auth-shell application-settings-form">
+    <div class="auth-shell-content">
+        <div class="auth-card">
+            <div class="auth-card-heading">
+                <h1>Coolify</h1>
+                                    <p>Sign in to manage your applications and infrastructure.</p>
+                            </div>
+
+            <div class="auth-card-body">
+                <div class="flex flex-col gap-4">
+            
+            
+            
+            <form action="/login" method="POST" class="flex flex-col gap-4">
+                <input type="hidden" name="_token" value="cX6ZTV46ajXusxTYcTsBqPQx2Dc1VZyXbEYjUs7H" autocomplete="off">                                    <div class="w-full">
+            
+        <div class="mb-1.5 flex h-4 w-full items-center gap-1.5">
+            <label class="mb-0! flex items-center gap-1 text-sm font-medium leading-4">Email
+                                    <span class="text-helper">*</span>
+                                            </label>
+                    </div>
+                        <input autocomplete="email"             class="input" required                          wire:loading.attr="disabled"
+            type="email"  min=""
+            max="" minlength=""
+            maxlength=""
+             id=kvgpw7illypoalvc9kyn4hhg  name="email"
+            placeholder=""
+             x-ref="autofocusInput" autofocus >
+                    </div>
+                    <div class="w-full">
+            
+        <div class="mb-1.5 flex h-4 w-full items-center gap-1.5">
+            <label class="mb-0! flex items-center gap-1 text-sm font-medium leading-4">Password
+                                    <span class="text-helper">*</span>
+                                            </label>
+                    </div>
+                <div class="relative" x-data="{ type: 'password' }" @success.window="type = 'password'">
+            <input autocomplete="current-password" value=""
+                x-bind:type="type"
+                x-bind:class="{ 'truncate': type === 'text' && ! $el.disabled }"
+                class="input input-with-password-toggle" required                                 wire:loading.attr="disabled"
+                  id="cryerigkvl9jauelot5if2g0"
+                name="password" placeholder=""
+                aria-placeholder=""
+                >
+                            <button type="button" x-on:click="type = type === 'password' ? 'text' : 'password'"
+                    class="password-toggle flex absolute inset-y-0 right-0 z-10 items-center pr-2 cursor-pointer text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    aria-label="Toggle password visibility">
+                    
+                    <svg class="size-4 size-[18px]" x-show="type === 'password'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M12 8.25C9.92893 8.25 8.25 9.92893 8.25 12C8.25 14.0711 9.92893 15.75 12 15.75C14.0711 15.75 15.75 14.0711 15.75 12C15.75 9.92893 14.0711 8.25 12 8.25ZM9.75 12C9.75 10.7574 10.7574 9.75 12 9.75C13.2426 9.75 14.25 10.7574 14.25 12C14.25 13.2426 13.2426 14.25 12 14.25C10.7574 14.25 9.75 13.2426 9.75 12Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M12 3.25C7.48587 3.25 4.44529 5.9542 2.68057 8.24686L2.64874 8.2882C2.24964 8.80653 1.88206 9.28392 1.63269 9.8484C1.36564 10.4529 1.25 11.1117 1.25 12C1.25 12.8883 1.36564 13.5471 1.63269 14.1516C1.88206 14.7161 2.24964 15.1935 2.64875 15.7118L2.68057 15.7531C4.44529 18.0458 7.48587 20.75 12 20.75C16.5141 20.75 19.5547 18.0458 21.3194 15.7531L21.3512 15.7118C21.7504 15.1935 22.1179 14.7161 22.3673 14.1516C22.6344 13.5471 22.75 12.8883 22.75 12C22.75 11.1117 22.6344 10.4529 22.3673 9.8484C22.1179 9.28391 21.7504 8.80652 21.3512 8.28818L21.3194 8.24686C19.5547 5.9542 16.5141 3.25 12 3.25ZM3.86922 9.1618C5.49864 7.04492 8.15036 4.75 12 4.75C15.8496 4.75 18.5014 7.04492 20.1308 9.1618C20.5694 9.73159 20.8263 10.0721 20.9952 10.4545C21.1532 10.812 21.25 11.2489 21.25 12C21.25 12.7511 21.1532 13.188 20.9952 13.5455C20.8263 13.9279 20.5694 14.2684 20.1308 14.8382C18.5014 16.9551 15.8496 19.25 12 19.25C8.15036 19.25 5.49864 16.9551 3.86922 14.8382C3.43064 14.2684 3.17374 13.9279 3.00476 13.5455C2.84684 13.188 2.75 12.7511 2.75 12C2.75 11.2489 2.84684 10.812 3.00476 10.4545C3.17374 10.0721 3.43063 9.73159 3.86922 9.1618Z" fill="currentColor"/>
+</svg>
+                    
+                    <svg class="size-4 size-[18px]" x-cloak="x-cloak" x-show="type === 'text'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M2.53033 1.46967C2.23744 1.17678 1.76256 1.17678 1.46967 1.46967C1.17678 1.76256 1.17678 2.23744 1.46967 2.53033L4.81119 5.87185C3.3729 7.09754 2.19742 8.74664 1.45739 10.8072C1.18087 11.5772 1.18087 12.4229 1.45739 13.1928C4.12942 20.633 12.3794 22.5781 17.9683 19.029L21.4697 22.5303C21.7626 22.8232 22.2374 22.8232 22.5303 22.5303C22.8232 22.2374 22.8232 21.7626 22.5303 21.4697L18.5991 17.5384C18.5935 17.5326 18.5877 17.5269 18.5819 17.5213L6.47746 5.4168C6.47182 5.41097 6.46609 5.40525 6.46029 5.39963L2.53033 1.46967ZM5.87577 6.93643C4.59713 7.99816 3.53748 9.45315 2.86911 11.3142C2.7103 11.7564 2.7103 12.2436 2.86911 12.6858C5.14419 19.0207 12.0453 20.7717 16.8774 17.938L14.4289 15.4895C13.7406 15.9689 12.903 16.25 12 16.25C9.65003 16.25 7.75 14.35 7.75 12C7.75 11.097 8.03116 10.2594 8.5105 9.57116L5.87577 6.93643ZM9.59756 10.6582C9.37601 11.0547 9.25 11.5119 9.25 12C9.25 13.5216 10.4785 14.75 12 14.75C12.4881 14.75 12.9454 14.624 13.3418 14.4025L9.59756 10.6582Z" fill="currentColor"/><path d="M8.81834 5.28214C13.4511 3.68051 19.11 5.68705 21.1309 11.3142C21.2897 11.7564 21.2897 12.2436 21.1309 12.6858C20.7231 13.8213 20.1703 14.8039 19.513 15.6376C19.2565 15.9628 19.3123 16.4344 19.6375 16.6909C19.9628 16.9473 20.4344 16.8916 20.6909 16.5663C21.4509 15.6024 22.0816 14.4766 22.5426 13.1928C22.8191 12.4229 22.8191 11.5772 22.5426 10.8072C20.2191 4.33758 13.6658 2.01918 8.32822 3.86447C7.93675 3.99981 7.7291 4.42688 7.86445 4.81836C7.99979 5.20984 8.42686 5.41748 8.81834 5.28214Z" fill="currentColor"/><path d="M12.6561 7.8003C12.2468 7.73697 11.8636 8.01746 11.8003 8.42681C11.7369 8.83615 12.0174 9.21933 12.4268 9.28266C13.6051 9.46497 14.535 10.3949 14.7174 11.5732C14.7807 11.9826 15.1639 12.2631 15.5732 12.1997C15.9826 12.1364 16.2631 11.7532 16.1997 11.3439C15.9174 9.51945 14.4806 8.08257 12.6561 7.8003Z" fill="currentColor"/>
+</svg>
+                </button>
+                        
+        </div>
+            </div>
+                
+                <div class="flex justify-end">
+                                            <span class="relative inline-flex"
+                            x-data="{ visible: false, _t: null }"
+                            @mouseenter="_t = setTimeout(() => {
+                                visible = true;
+                                $nextTick(() => requestAnimationFrame(() => {
+                                    const tip = $refs.tip;
+                                    if (!tip) return;
+                                    const r = $el.getBoundingClientRect();
+                                    const t = tip.getBoundingClientRect();
+                                    let top = r.top - t.height - 6;
+                                    let left = r.left;
+                                    if (top < 4) top = r.bottom + 6;
+                                    if (left + t.width > innerWidth - 8) left = innerWidth - 8 - t.width;
+                                    if (left < 4) left = 4;
+                                    tip.style.top = top + 'px';
+                                    tip.style.left = left + 'px';
+                                }));
+                            }, 300)"
+                            @mouseleave="clearTimeout(_t); visible = false"
+                            @focusin="visible = true"
+                            @focusout="visible = false">
+                            <span tabindex="0" role="link" aria-disabled="true"
+                                class="auth-text-link cursor-not-allowed opacity-50"
+                                aria-describedby="forgot-password-disabled-tooltip">
+                                Forgot password?
+                            </span>
+                            <div id="forgot-password-disabled-tooltip" x-ref="tip" x-show="visible" x-cloak
+                                class="auth-tooltip max-w-xs whitespace-normal">
+                                Password reset is unavailable because transactional email (SMTP or Resend) is not configured on this instance.
+                            </div>
+                        </span>
+                                    </div>
+
+                <button   isHighlighted         class="button w-full justify-center" type="submit"
+        >
+
+        Login
+</button>
+            </form>
+
+            
+                    </div>
+            </div>
+
+                            <footer class="auth-card-footer">
+                    <span>Registration is disabled. Please contact the administrator.</span>
+                </footer>
+                    </div>
+    </div>
+</section>
+    </main>
+    
+<body class="dark:text-inherit text-black">
+    <div x-data
+    x-init="window.toast = function(message, options = {}) {
+        try {
+            window.dispatchEvent(new CustomEvent('toast-show', {
+                detail: {
+                    type: options.type ?? 'default',
+                    message,
+                    description: options.description ?? '',
+                    position: options.position ?? 'bottom-right',
+                    html: options.html ?? '',
+                    persistent: options.persistent ?? false,
+                },
+            }));
+        } catch (error) {
+            console.error('Error showing toast:', error);
+        }
+    }">
+    <template x-teleport="body">
+        <ul x-data="{
+            toasts: [],
+            position: 'bottom-right',
+            addToast(event) {
+                this.position = event.detail.position || 'bottom-right';
+
+                const toast = {
+                    id: `toast-${Math.random().toString(16).slice(2)}`,
+                    visible: false,
+                    message: event.detail.message,
+                    description: event.detail.description,
+                    type: event.detail.type,
+                    html: event.detail.html ? window.sanitizeHTML(event.detail.html) : '',
+                    timeout: null,
+                    persistent: event.detail.persistent === true,
+                    copied: false,
+                    copiedTimeout: null,
+                };
+
+                this.toasts.unshift(toast);
+                if (this.toasts.length > 4) {
+                    const index = this.toasts.findLastIndex(item => !item.persistent);
+                    if (index !== -1) {
+                        const [removed] = this.toasts.splice(index, 1);
+                        clearTimeout(removed.timeout);
+                        clearTimeout(removed.copiedTimeout);
+                    }
+                }
+
+                this.$nextTick(() => {
+                    const activeToast = this.toasts.find(item => item.id === toast.id);
+                    if (!activeToast) return;
+
+                    activeToast.visible = true;
+                    this.scheduleToast(activeToast, 4000);
+                });
+            },
+            scheduleToast(toast, delay = 2000) {
+                clearTimeout(toast.timeout);
+                if (toast.persistent) return;
+                toast.timeout = setTimeout(() => this.removeToast(toast.id), delay);
+            },
+            pauseToast(toast) {
+                clearTimeout(toast.timeout);
+            },
+            resumeToast(toast) {
+                this.scheduleToast(toast);
+            },
+            async copyToast(toast) {
+                await navigator.clipboard.writeText(toast.description);
+                toast.copied = true;
+                clearTimeout(toast.copiedTimeout);
+                toast.copiedTimeout = setTimeout(() => {
+                    toast.copied = false;
+                }, 2000);
+            },
+            removeToast(id) {
+                const toast = this.toasts.find(item => item.id === id);
+                if (!toast) return;
+
+                toast.visible = false;
+                clearTimeout(toast.timeout);
+                clearTimeout(toast.copiedTimeout);
+                setTimeout(() => {
+                    this.toasts = this.toasts.filter(item => item.id !== id);
+                }, 150);
+            },
+        }" @toast-show.window="addToast($event)"
+            class="fixed z-9999 flex w-[calc(100%-2rem)] gap-2.5 sm:max-w-[26rem]"
+            :class="{
+                'right-4 top-4 flex-col': position === 'top-right',
+                'left-4 top-4 flex-col': position === 'top-left',
+                'left-1/2 top-4 -translate-x-1/2 flex-col': position === 'top-center',
+                'right-4 bottom-4 flex-col-reverse': position === 'bottom-right',
+                'left-4 bottom-4 flex-col-reverse': position === 'bottom-left',
+                'left-1/2 bottom-4 -translate-x-1/2 flex-col-reverse': position === 'bottom-center',
+            }"
+            x-cloak>
+            <template x-for="toast in toasts" :key="toast.id">
+                <li x-show="toast.visible"
+                    x-transition:enter="transition ease-out duration-200"
+                    x-transition:enter-start="translate-y-2 opacity-0"
+                    x-transition:enter-end="translate-y-0 opacity-100"
+                    x-transition:leave="transition ease-in duration-150"
+                    x-transition:leave-start="translate-y-0 opacity-100"
+                    x-transition:leave-end="translate-y-1 opacity-0"
+                    @mouseenter="pauseToast(toast)" @mouseleave="resumeToast(toast)"
+                    class="surface-popover toast-card relative flex w-full items-start rounded-lg group"
+                    :class="{ 'p-3.5 pr-20': !toast.html, 'p-0': toast.html }">
+                    <template x-if="!toast.html">
+                        <div class="flex min-w-0 items-start gap-3">
+                            <div class="toast-icon flex size-8 shrink-0 items-center justify-center rounded-lg"
+                                :class="{
+                                    'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400': toast.type === 'success',
+                                    'bg-coollabs/10 text-coollabs dark:bg-brand/15 dark:text-brand-light': toast.type === 'info',
+                                    'bg-amber-100 text-amber-700 dark:bg-warning/10 dark:text-warning': toast.type === 'warning',
+                                    'bg-red-100 text-red-700 dark:bg-red-500/10 dark:text-red-400': toast.type === 'danger',
+                                    'bg-neutral-100 text-neutral-600 dark:bg-white/[0.06] dark:text-fg-dim': toast.type === 'default',
+                                }">
+                                <svg class="size-4" x-show="toast.type === 'success'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M16.0303 10.0303C16.3232 9.73744 16.3232 9.26256 16.0303 8.96967C15.7374 8.67678 15.2626 8.67678 14.9697 8.96967L10.5 13.4393L9.03033 11.9697C8.73744 11.6768 8.26256 11.6768 7.96967 11.9697C7.67678 12.2626 7.67678 12.7374 7.96967 13.0303L9.96967 15.0303C10.2626 15.3232 10.7374 15.3232 11.0303 15.0303L16.0303 10.0303Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M12 1.25C6.06294 1.25 1.25 6.06294 1.25 12C1.25 17.9371 6.06294 22.75 12 22.75C17.9371 22.75 22.75 17.9371 22.75 12C22.75 6.06294 17.9371 1.25 12 1.25ZM2.75 12C2.75 6.89137 6.89137 2.75 12 2.75C17.1086 2.75 21.25 6.89137 21.25 12C21.25 17.1086 17.1086 21.25 12 21.25C6.89137 21.25 2.75 17.1086 2.75 12Z" fill="currentColor"/>
+</svg>
+                                <svg class="size-4" x-show="toast.type === 'info' || toast.type === 'default'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M12 17.75C12.4142 17.75 12.75 17.4142 12.75 17V11C12.75 10.5858 12.4142 10.25 12 10.25C11.5858 10.25 11.25 10.5858 11.25 11V17C11.25 17.4142 11.5858 17.75 12 17.75Z" fill="currentColor"/><path d="M12 7C12.5523 7 13 7.44772 13 8C13 8.55228 12.5523 9 12 9C11.4477 9 11 8.55228 11 8C11 7.44772 11.4477 7 12 7Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M1.25 12C1.25 6.06294 6.06294 1.25 12 1.25C17.9371 1.25 22.75 6.06294 22.75 12C22.75 17.9371 17.9371 22.75 12 22.75C6.06294 22.75 1.25 17.9371 1.25 12ZM12 2.75C6.89137 2.75 2.75 6.89137 2.75 12C2.75 17.1086 6.89137 21.25 12 21.25C17.1086 21.25 21.25 17.1086 21.25 12C21.25 6.89137 17.1086 2.75 12 2.75Z" fill="currentColor"/>
+</svg>
+                                <svg class="size-4" x-show="toast.type === 'warning'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M12 7.25C12.4142 7.25 12.75 7.58579 12.75 8V13C12.75 13.4142 12.4142 13.75 12 13.75C11.5858 13.75 11.25 13.4142 11.25 13V8C11.25 7.58579 11.5858 7.25 12 7.25Z" fill="currentColor"/><path d="M12 17C12.5523 17 13 16.5523 13 16C13 15.4477 12.5523 15 12 15C11.4477 15 11 15.4477 11 16C11 16.5523 11.4477 17 12 17Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M8.2944 4.47643C9.36631 3.11493 10.5018 2.25 12 2.25C13.4981 2.25 14.6336 3.11493 15.7056 4.47643C16.7598 5.81544 17.8769 7.79622 19.3063 10.3305L19.7418 11.1027C20.9234 13.1976 21.8566 14.8523 22.3468 16.1804C22.8478 17.5376 22.9668 18.7699 22.209 19.8569C21.4736 20.9118 20.2466 21.3434 18.6991 21.5471C17.1576 21.75 15.0845 21.75 12.4248 21.75H11.5752C8.91552 21.75 6.84239 21.75 5.30082 21.5471C3.75331 21.3434 2.52637 20.9118 1.79099 19.8569C1.03318 18.7699 1.15218 17.5376 1.65314 16.1804C2.14334 14.8523 3.07658 13.1977 4.25818 11.1027L4.69361 10.3307C6.123 7.79629 7.24019 5.81547 8.2944 4.47643ZM9.47297 5.40432C8.49896 6.64148 7.43704 8.51988 5.96495 11.1299L5.60129 11.7747C4.37507 13.9488 3.50368 15.4986 3.06034 16.6998C2.6227 17.8855 2.68338 18.5141 3.02148 18.9991C3.38202 19.5163 4.05873 19.8706 5.49659 20.0599C6.92858 20.2484 8.9026 20.25 11.6363 20.25H12.3636C15.0974 20.25 17.0714 20.2484 18.5034 20.0599C19.9412 19.8706 20.6179 19.5163 20.9785 18.9991C21.3166 18.5141 21.3773 17.8855 20.9396 16.6998C20.4963 15.4986 19.6249 13.9488 18.3987 11.7747L18.035 11.1299C16.5629 8.51987 15.501 6.64148 14.527 5.40431C13.562 4.17865 12.8126 3.75 12 3.75C11.1874 3.75 10.4379 4.17865 9.47297 5.40432Z" fill="currentColor"/>
+</svg>
+                                <svg class="size-4" x-show="toast.type === 'danger'" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M12 6.25C12.4142 6.25 12.75 6.58579 12.75 7V13C12.75 13.4142 12.4142 13.75 12 13.75C11.5858 13.75 11.25 13.4142 11.25 13V7C11.25 6.58579 11.5858 6.25 12 6.25Z" fill="currentColor"/><path d="M12 17C12.5523 17 13 16.5523 13 16C13 15.4477 12.5523 15 12 15C11.4477 15 11 15.4477 11 16C11 16.5523 11.4477 17 12 17Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M1.25 12C1.25 6.06294 6.06294 1.25 12 1.25C17.9371 1.25 22.75 6.06294 22.75 12C22.75 17.9371 17.9371 22.75 12 22.75C6.06294 22.75 1.25 17.9371 1.25 12ZM12 2.75C6.89137 2.75 2.75 6.89137 2.75 12C2.75 17.1086 6.89137 21.25 12 21.25C17.1086 21.25 21.25 17.1086 21.25 12C21.25 6.89137 17.1086 2.75 12 2.75Z" fill="currentColor"/>
+</svg>
+                            </div>
+
+                            <div class="min-w-0 flex-1 pt-0.5">
+                                <p class="text-sm font-semibold leading-5 text-neutral-950 dark:text-fg"
+                                    x-text="toast.message"></p>
+                                <div x-show="toast.description"
+                                    class="mt-0.5 w-full whitespace-pre-wrap break-words text-xs leading-5 text-neutral-600 dark:text-fg-dim"
+                                    x-html="window.sanitizeHTML(toast.description)"></div>
+                            </div>
+                        </div>
+                    </template>
+
+                    <template x-if="toast.html">
+                        <div class="w-full" x-html="window.sanitizeHTML(toast.html)"></div>
+                    </template>
+
+                    <button type="button" x-show="toast.description && !toast.html"
+                        @click="copyToast(toast)" :title="toast.copied ? 'Copied' : 'Copy details'"
+                        class="absolute right-10 top-2.5 flex size-7 items-center justify-center rounded-md text-neutral-400 opacity-0 transition-colors hover:bg-black/5 hover:text-neutral-700 group-hover:opacity-100 dark:text-fg-faint dark:hover:bg-white/[0.06] dark:hover:text-fg"
+                        :class="{ 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400': toast.copied }">
+                        <svg x-show="!toast.copied" class="size-3.5" xmlns="http://www.w3.org/2000/svg" fill="none"
+                            viewBox="0 0 24 24" stroke-width="1.7" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M8.25 7.5V6a2.25 2.25 0 012.25-2.25h7.5A2.25 2.25 0 0120.25 6v7.5A2.25 2.25 0 0118 15.75h-1.5m-8.25-8.25H6A2.25 2.25 0 003.75 9.75v7.5A2.25 2.25 0 006 19.5h7.5a2.25 2.25 0 002.25-2.25V15m-7.5-7.5h5.25A2.25 2.25 0 0115.75 9.75V15" />
+                        </svg>
+                        <svg class="size-4 size-3.5" x-show="toast.copied" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M21.5303 5.46967C21.8232 5.76256 21.8232 6.23744 21.5303 6.53033L9.53033 18.5303C9.23744 18.8232 8.76256 18.8232 8.46967 18.5303L2.46967 12.5303C2.17678 12.2374 2.17678 11.7626 2.46967 11.4697C2.76256 11.1768 3.23744 11.1768 3.53033 11.4697L9 16.9393L20.4697 5.46967C20.7626 5.17678 21.2374 5.17678 21.5303 5.46967Z" fill="currentColor"/>
+</svg>
+                    </button>
+
+                    <button type="button" @click="removeToast(toast.id)" aria-label="Dismiss"
+                        class="absolute right-2.5 top-2.5 flex size-7 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-black/5 hover:text-neutral-700 dark:text-fg-faint dark:hover:bg-white/[0.06] dark:hover:text-fg">
+                        <svg class="size-4 size-3.5" viewBox="0 0 24 24" fill="none"
+    xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M18.4697 19.5303C18.7626 19.8232 19.2374 19.8232 19.5303 19.5303C19.8232 19.2374 19.8232 18.7626 19.5303 18.4697L13.0607 12L19.5303 5.53033C19.8232 5.23744 19.8232 4.76256 19.5303 4.46967C19.2374 4.17678 18.7626 4.17678 18.4697 4.46967L12 10.9393L5.53033 4.46967C5.23744 4.17678 4.76256 4.17678 4.46967 4.46967C4.17678 4.76256 4.17678 5.23744 4.46967 5.53033L10.9393 12L4.46967 18.4697C4.17678 18.7626 4.17678 19.2374 4.46967 19.5303C4.76256 19.8232 5.23744 19.8232 5.53033 19.5303L12 13.0607L18.4697 19.5303Z" fill="currentColor"/>
+</svg>
+                    </button>
+                </li>
+            </template>
+        </ul>
+    </template>
+</div>
+    <div x-data="{
+    visible: false,
+    positioned: false,
+    text: '',
+    x: 0,
+    y: 0,
+    below: false,
+    wrap: false,
+    activeTarget: null,
+    label(target) {
+        return target.dataset.tooltip || target.getAttribute('aria-label') || target.title;
+    },
+    
+    isDismiss(target) {
+        return /^(close|dismiss)\b/i.test(this.label(target) || '');
+    },
+    isIconAction(target) {
+        if (target.matches('[data-icon-tooltip-ignore]')) return false;
+        if (this.isDismiss(target)) return false;
+        if (target.matches('[data-tooltip], .icon-button')) return true;
+        return target.hasAttribute('aria-label')
+            && target.childElementCount === 1
+            && target.firstElementChild?.matches('svg');
+    },
+    prepare(root) {
+        root.querySelectorAll?.('button[title], a[title], [data-tooltip]').forEach((target) => {
+            const dismiss = this.isDismiss(target);
+            if (!dismiss && !this.isIconAction(target)) return;
+            const label = this.label(target);
+            if (!dismiss) target.dataset.iconTooltip = label;
+            if (!target.getAttribute('aria-label')) target.setAttribute('aria-label', label);
+            target.removeAttribute('title');
+        });
+    },
+    findTarget(event) {
+        const target = event.target.closest('button, a, [data-tooltip]');
+        if (target?.matches('.menu-item, .menu-subitem') && target.closest('nav')) return null;
+        return target && this.isIconAction(target) ? target : null;
+    },
+    show(event) {
+        const target = this.findTarget(event);
+        if (!target) return;
+        if (target === this.activeTarget && this.visible) return;
+        const text = target.dataset.tooltip || target.dataset.iconTooltip || target.getAttribute('aria-label');
+        if (!text) return;
+        this.activeTarget = target;
+        this.text = text;
+        
+        this.wrap = target.hasAttribute('data-tooltip-wrap');
+        this.positioned = false;
+        this.visible = true;
+        const rect = target.getBoundingClientRect();
+        this.below = rect.top < 48;
+        this.x = rect.left + rect.width / 2;
+        this.y = this.below ? rect.bottom + 8 : rect.top - 8;
+        this.$nextTick(() => {
+            const width = this.$refs.tooltip?.offsetWidth || 0;
+            this.x = Math.max(8, Math.min(window.innerWidth - width - 8, this.x - width / 2));
+            this.$nextTick(() => this.positioned = true);
+        });
+    },
+    hide(event) {
+        if (event?.relatedTarget && this.activeTarget?.contains(event.relatedTarget)) return;
+        this.visible = false;
+        this.positioned = false;
+        this.activeTarget = null;
+    },
+    init() {
+        this.prepare(document);
+        new MutationObserver((mutations) => mutations.forEach((mutation) => mutation.addedNodes.forEach((node) => {
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            this.prepare(node);
+            if (node.matches?.('button[title], a[title], [data-tooltip]')) this.prepare(node.parentElement);
+        }))).observe(document.body, { childList: true, subtree: true });
+        document.addEventListener('mouseover', (event) => this.show(event));
+        document.addEventListener('mouseout', (event) => this.hide(event));
+        document.addEventListener('focusin', (event) => this.show(event));
+        document.addEventListener('focusout', (event) => this.hide(event));
+        document.addEventListener('click', () => this.hide());
+        window.addEventListener('scroll', () => this.hide(), true);
+        window.addEventListener('resize', () => this.hide());
+    },
+}" class="contents">
+    <div x-ref="tooltip" x-show="visible" x-cloak role="tooltip" x-text="text"
+        x-transition:enter="transition-opacity ease-out duration-100"
+        x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
+        x-transition:leave="transition-opacity ease-in duration-75"
+        x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
+        :style="`left: ${x}px; top: ${y}px;`"
+        :class="[below ? '' : '-translate-y-full', positioned ? 'visible' : 'invisible', wrap ? 'max-w-xs whitespace-normal' : 'whitespace-nowrap']"
+        class="pointer-events-none fixed z-[10000] rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-white shadow-dropdown dark:border-white/10 dark:bg-raised">
+    </div>
+</div>
+    <script data-navigate-once>
+        // Global HTML sanitization function using DOMPurify
+        window.sanitizeHTML = function (html) {
+            if (!html) return '';
+            const URL_RE = /^(https?:|mailto:)/i;
+            const config = {
+                ALLOWED_TAGS: ['a', 'b', 'br', 'code', 'del', 'div', 'em', 'i', 'mark', 'p', 'pre', 's', 'span', 'strong',
+                    'u'
+                ],
+                ALLOWED_ATTR: ['class', 'href', 'target', 'title', 'rel'],
+                ALLOW_DATA_ATTR: false,
+                FORBID_TAGS: ['script', 'object', 'embed', 'applet', 'iframe', 'form', 'input', 'button', 'select',
+                    'textarea', 'details', 'summary', 'dialog', 'style'
+                ],
+                FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'onchange',
+                    'onsubmit', 'ontoggle', 'style'
+                ],
+                KEEP_CONTENT: true,
+                RETURN_DOM: false,
+                RETURN_DOM_FRAGMENT: false,
+                SANITIZE_DOM: true,
+                SANITIZE_NAMED_PROPS: true,
+                SAFE_FOR_TEMPLATES: true,
+                ALLOWED_URI_REGEXP: URL_RE
+            };
+
+            // One-time hook registration (idempotent pattern)
+            if (!window.__dpLinkHook) {
+                DOMPurify.addHook('afterSanitizeAttributes', node => {
+                    // Remove Alpine.js directives to prevent XSS
+                    if (node.hasAttributes && node.hasAttributes()) {
+                        const attrs = Array.from(node.attributes);
+                        attrs.forEach(attr => {
+                            // Remove x-* attributes (Alpine directives)
+                            if (attr.name.startsWith('x-')) {
+                                node.removeAttribute(attr.name);
+                            }
+                            // Remove @* attributes (Alpine event shorthand)
+                            if (attr.name.startsWith('@')) {
+                                node.removeAttribute(attr.name);
+                            }
+                            // Remove :* attributes (Alpine binding shorthand)
+                            if (attr.name.startsWith(':')) {
+                                node.removeAttribute(attr.name);
+                            }
+                        });
+                    }
+
+                    // Existing link sanitization
+                    if (node.nodeName === 'A' && node.hasAttribute('href')) {
+                        const href = node.getAttribute('href') || '';
+                        if (!URL_RE.test(href)) node.removeAttribute('href');
+                        if (node.getAttribute('target') === '_blank') {
+                            node.setAttribute('rel', 'noopener noreferrer');
+                        }
+                    }
+                });
+                window.__dpLinkHook = true;
+            }
+            return DOMPurify.sanitize(html, config);
+        };
+
+        // Initialize theme if not set
+        if (!('theme' in localStorage)) {
+            localStorage.theme = 'dark';
+        }
+
+        let theme = localStorage.theme
+        let cpuColor = '#1e90ff'
+        let ramColor = '#00ced1'
+        // Chart text follows the CSS text color, so it stays readable after a theme change without a re-render
+        // (for example a page that Livewire restores from its cache on Back).
+        const textColor = 'currentColor'
+        let editorBackground = '#181818'
+        let editorTheme = 'blackboard'
+
+        function checkTheme() {
+            theme = localStorage.theme
+            if (theme == 'system') {
+                theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+            }
+            if (theme == 'dark' || (theme == 'custom' && document.documentElement.classList.contains('dark'))) {
+                cpuColor = '#1e90ff'
+                ramColor = '#00ced1'
+                editorBackground = '#181818'
+                editorTheme = 'blackboard'
+            } else {
+                cpuColor = '#1e90ff'
+                ramColor = '#00ced1'
+                editorBackground = '#ffffff'
+                editorTheme = null
+            }
+        }
+        // Chart legend in a card header: one entry per series with its last known value.
+        // items: [{ name, color, data: [[timestamp, value], ...], formatter }]
+        function renderChartLegend(element, items) {
+            if (!element) return;
+            element.replaceChildren(...items.map(({ name, color, data, formatter }) => {
+                const last = (data || []).findLast(point => point?.[1] !== null && point?.[1] !== undefined);
+                const item = document.createElement('span');
+                item.className = 'inline-flex items-center gap-1.5';
+                const dot = document.createElement('span');
+                dot.className = 'size-2 shrink-0 rounded-full';
+                dot.style.backgroundColor = color;
+                const label = document.createElement('span');
+                label.className = 'text-neutral-500 dark:text-fg-dim';
+                label.textContent = name;
+                item.append(dot, label);
+                if (last) {
+                    const value = document.createElement('span');
+                    value.className = 'font-medium tabular-nums text-black dark:text-fg';
+                    value.textContent = formatter(last[1]);
+                    item.append(value);
+                }
+                return item;
+            }));
+        }
+                let checkHealthInterval = null;
+        let checkIfIamDeadInterval = null;
+
+        document.addEventListener('livewire:init', () => {
+            window.Livewire.on('reloadWindow', (timeout) => {
+                if (timeout) {
+                    setTimeout(() => {
+                        window.location.reload();
+                    }, timeout);
+                    return;
+                } else {
+                    window.location.reload();
+                }
+            })
+            window.Livewire.on('info', (message) => {
+                if (typeof message === 'string') {
+                    window.toast('Info', {
+                        type: 'info',
+                        description: message,
+                    })
+                    return;
+                }
+                if (message.length == 1) {
+                    window.toast('Info', {
+                        type: 'info',
+                        description: message[0],
+                    })
+                } else if (message.length == 2) {
+                    window.toast(message[0], {
+                        type: 'info',
+                        description: message[1],
+                    })
+                }
+            })
+            window.Livewire.on('error', (message) => {
+                if (typeof message === 'string') {
+                    window.toast('Error', {
+                        type: 'danger',
+                        description: message,
+                    })
+                    return;
+                }
+                if (message.length == 1) {
+                    window.toast('Error', {
+                        type: 'danger',
+                        description: message[0],
+                    })
+                } else if (message.length == 2) {
+                    window.toast(message[0], {
+                        type: 'danger',
+                        description: message[1],
+                    })
+                }
+            })
+            window.Livewire.on('warning', (message) => {
+                if (typeof message === 'string') {
+                    window.toast('Warning', {
+                        type: 'warning',
+                        description: message,
+                    })
+                    return;
+                }
+                if (message.length == 1) {
+                    window.toast('Warning', {
+                        type: 'warning',
+                        description: message[0],
+                    })
+                } else if (message.length == 2) {
+                    window.toast(message[0], {
+                        type: 'warning',
+                        description: message[1],
+                    })
+                }
+            })
+            window.Livewire.on('success', (message) => {
+                if (typeof message === 'string') {
+                    window.toast('Success', {
+                        type: 'success',
+                        description: message,
+                    })
+                    return;
+                }
+                if (message.length == 1) {
+                    window.toast('Success', {
+                        type: 'success',
+                        description: message[0],
+                    })
+                } else if (message.length == 2) {
+                    window.toast(message[0], {
+                        type: 'success',
+                        description: message[1],
+                    })
+                }
+            })
+        });
+    </script>
+</body>
+
+</html>
